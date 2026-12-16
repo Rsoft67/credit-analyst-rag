@@ -2,7 +2,7 @@
 
   python -m rag.cli ingest                 build or update the index from data/sources.csv
   python -m rag.cli ask "question" [--company X] [--year 2024]
-  python -m rag.cli eval [--chunk-sizes 600,1200,2000] [--answers]
+  python -m rag.cli eval [--chunk-sizes 600,1200,2000] [--rerankers A,B] [--answers]
   python -m rag.cli serve [--port 8000]
 """
 from __future__ import annotations
@@ -51,6 +51,7 @@ def cmd_eval(args, s) -> None:
     questions = load_questions(Path(args.questions))
     embedder = load_embedder(s.embedder)
     reranker = CrossEncoderReranker(s.reranker) if s.use_reranker else None
+    others = [n for n in args.rerankers.split(",") if n and n != s.reranker] if reranker else []
     rows: list[dict] = []
     if args.answers and s.llm_provider == "none":
         sys.exit("--answers needs an LLM: set LLM_PROVIDER and LLM_MODEL (see .env.example).")
@@ -70,10 +71,18 @@ def cmd_eval(args, s) -> None:
         if size != s.chunk_chars:
             configs = [("hybrid", bool(reranker))]
         for mode, rr in configs:
-            m = retrieval_metrics(r, questions, mode, rr)
+            m = retrieval_metrics(r, questions, mode, rr, min_score=s.min_rerank_score)
             m["chunk_chars"] = size
             rows.append(m)
             print(json.dumps({k: v for k, v in m.items() if k != "misses"}))
+        if size == s.chunk_chars:
+            for name in others:          # one at a time: cross-encoders are the heaviest models
+                alt = Retriever(index, embedder, CrossEncoderReranker(name), s.candidates, s.rrf_k)
+                m = {**retrieval_metrics(alt, questions, "hybrid", True, min_score=s.min_rerank_score),
+                     "chunk_chars": size}
+                rows.append(m)
+                print(json.dumps({k: v for k, v in m.items() if k != "misses"}))
+                del alt                  # free it before loading the next one
         if size == s.chunk_chars:
             main_retriever = r
 
@@ -85,7 +94,7 @@ def cmd_eval(args, s) -> None:
     n_docs = len(main_retriever.index.manifest["docs"])
     header = (f"Evaluated on {len(questions)} questions over {n_docs} documents "
               f"({len(main_retriever.index.chunks)} chunks), embedder `{s.embedder}`"
-              + (f", reranker `{s.reranker}`" if reranker else "") + ".")
+              + (f", default reranker `{s.reranker}`" if reranker else "") + ".")
     out = Path(args.out)
     out.write_text(to_markdown(rows, answers, header), encoding="utf-8")
     out.with_suffix(".json").write_text(json.dumps({"retrieval": rows, "answers": answers}, indent=2,
@@ -110,6 +119,7 @@ def main(argv: list[str] | None = None) -> None:
     e = sub.add_parser("eval")
     e.add_argument("--questions", default="eval/questions.jsonl")
     e.add_argument("--chunk-sizes", default="")
+    e.add_argument("--rerankers", default="", help="other cross-encoders to compare on the main index")
     e.add_argument("--answers", action="store_true", help="also score generated answers (needs an LLM)")
     e.add_argument("--work-dir", default="index_eval")
     e.add_argument("--out", default="eval/results.md")

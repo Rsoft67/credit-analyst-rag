@@ -11,7 +11,7 @@ RUN pip install --no-cache-dir ".[models]"
 
 # Bake the models into the image so containers start without network access.
 ARG EMBEDDER=intfloat/multilingual-e5-small
-ARG RERANKER=BAAI/bge-reranker-v2-m3
+ARG RERANKER=cross-encoder/mmarco-mMiniLMv2-L12-H384-v1
 RUN python -c "from sentence_transformers import SentenceTransformer, CrossEncoder; \
 SentenceTransformer('${EMBEDDER}'); CrossEncoder('${RERANKER}')"
 

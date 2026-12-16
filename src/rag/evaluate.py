@@ -4,6 +4,10 @@ Retrieval is scored at page level: a hit is a chunk whose (document, page) is on
 the gold pages of the question. Metrics: Hit@1, Hit@5, Hit@10 and MRR@10.
 Questions of type "unanswerable" are skipped for retrieval and used to test refusals.
 
+With a reranker, the refusals decided before any LLM call are also measured on every question:
+* refused_by_company  the question names a company that is not in the corpus
+* refused_by_score    the best reranker score is below the threshold
+
 Answer-level metrics (needs an LLM provider):
 * answerable_answered  share of answerable questions that were not refused
 * unanswerable_refused share of unanswerable questions correctly refused
@@ -20,7 +24,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .bm25 import normalize
-from .generate import Generator
+from .companies import absent_company
+from .generate import REFUSAL_TEXT, Answer, Generator
 from .retrieve import Filters, Retriever
 
 
@@ -48,17 +53,19 @@ def load_questions(path: Path) -> list[Question]:
 
 
 def retrieval_metrics(retriever: Retriever, questions: list[Question], mode: str, rerank: bool,
-                      use_company_filter: bool = False) -> dict:
+                      use_company_filter: bool = False, min_score: float = 0.15) -> dict:
     hits1 = hits5 = hits10 = 0
     rr = []
     lat = []
     misses = []
+    best: dict[str, float | None] = {}
     qs = [q for q in questions if q.type != "unanswerable"]
     for q in qs:
         f = Filters(company=q.company if use_company_filter else None)
         t0 = time.time()
         hits = retriever.search(q.question, k=10, mode=mode, filters=f, rerank=rerank)
         lat.append((time.time() - t0) * 1000)
+        best[q.id] = hits[0].rerank_score if hits else None
         found = [(retriever.index.chunks[h.idx].doc_id, retriever.index.chunks[h.idx].page) in q.gold for h in hits]
         first = next((i for i, ok in enumerate(found) if ok), None)
         hits1 += first is not None and first < 1
@@ -68,10 +75,31 @@ def retrieval_metrics(retriever: Retriever, questions: list[Question], mode: str
         if first is None:
             misses.append(q.id)
     n = max(len(qs), 1)
-    return {"mode": mode, "rerank": rerank, "company_filter": use_company_filter, "n": len(qs),
+    out = {"mode": mode, "rerank": rerank, "company_filter": use_company_filter, "n": len(qs),
             "hit@1": round(hits1 / n, 3), "hit@5": round(hits5 / n, 3), "hit@10": round(hits10 / n, 3),
             "mrr@10": round(sum(rr) / n, 3), "latency_ms_p50": round(statistics.median(lat), 1) if lat else 0,
             "misses": misses}
+    if rerank and retriever.reranker is not None:
+        out["reranker"] = retriever.reranker.name
+        out["refusals"] = _refusals(retriever, questions, mode, best, min_score)
+    return out
+
+
+def _refusals(retriever: Retriever, questions: list[Question], mode: str, best: dict, min_score: float) -> dict:
+    corpus = {m["company"] for m in retriever.index.manifest["docs"].values()}
+    res = {k: {"n": 0, "refused_by_company": [], "refused_by_score": []} for k in ("unanswerable", "answerable")}
+    for q in questions:
+        r = res["unanswerable" if q.type == "unanswerable" else "answerable"]
+        r["n"] += 1
+        if absent_company(q.question, corpus):
+            r["refused_by_company"].append(q.id)
+            continue
+        if q.id not in best:
+            hits = retriever.search(q.question, k=10, mode=mode, rerank=True)
+            best[q.id] = hits[0].rerank_score if hits else None
+        if best[q.id] is None or best[q.id] < min_score:
+            r["refused_by_score"].append(q.id)
+    return {**res, "best_scores": {k: None if v is None else round(v, 3) for k, v in best.items()}}
 
 
 def _numbers(text: str) -> set[str]:
@@ -87,10 +115,14 @@ def answer_metrics(retriever: Retriever, generator: Generator, questions: list[Q
     details = []
     tokens_in = tokens_out = 0
     cost = 0.0
+    corpus = {m["company"] for m in retriever.index.manifest["docs"].values()}
     for q in questions:
-        hits = retriever.search(q.question, k=top_k, mode="hybrid", rerank=True)
-        chunks = [retriever.index.chunks[h.idx] for h in hits]
-        ans = generator.answer(q.question, chunks, hits[0].rerank_score if hits else None)
+        if absent_company(q.question, corpus):
+            chunks, ans = [], Answer(REFUSAL_TEXT, True, [], reason="company_not_in_corpus")
+        else:
+            hits = retriever.search(q.question, k=top_k, mode="hybrid", rerank=True)
+            chunks = [retriever.index.chunks[h.idx] for h in hits]
+            ans = generator.answer(q.question, chunks, hits[0].rerank_score if hits else None)
         tokens_in += ans.usage.get("input_tokens", 0)
         tokens_out += ans.usage.get("output_tokens", 0)
         cost += ans.usage.get("cost_usd", 0.0)
@@ -123,9 +155,20 @@ def to_markdown(rows: list[dict], answers: dict | None, header: str) -> str:
     out = [header, "", "| Retrieval | Rerank | Chunk size | Hit@1 | Hit@5 | Hit@10 | MRR@10 | p50 latency |",
            "|---|---|---|---|---|---|---|---|"]
     for r in rows:
-        out.append(f"| {r['mode']} | {'yes' if r['rerank'] else 'no'} | {r.get('chunk_chars', '')} | "
+        rr = f"`{r.get('reranker', 'yes')}`" if r["rerank"] else "no"
+        out.append(f"| {r['mode']} | {rr} | {r.get('chunk_chars', '')} | "
                    f"{r['hit@1']:.2f} | {r['hit@5']:.2f} | {r['hit@10']:.2f} | {r['mrr@10']:.2f} | "
                    f"{r['latency_ms_p50']:.0f} ms |")
+    refusals = [r for r in rows if r.get("refusals")]
+    if refusals:
+        out += ["", "| Reranker | Unanswerable refused | by company name | by low score | Answerable wrongly refused |",
+                "|---|---|---|---|---|"]
+        for r in refusals:
+            u, a = r["refusals"]["unanswerable"], r["refusals"]["answerable"]
+            by_name, by_score = len(u["refused_by_company"]), len(u["refused_by_score"])
+            wrong = len(a["refused_by_company"]) + len(a["refused_by_score"])
+            out.append(f"| `{r['reranker']}` ({r.get('chunk_chars', '')}) | {by_name + by_score}/{u['n']} | "
+                       f"{by_name} | {by_score} | {wrong}/{a['n']} |")
     if answers:
         out += ["", "| Answer metric | Value |", "|---|---|",
                 f"| Answerable questions answered | {answers['answerable_answered']:.0%} |",

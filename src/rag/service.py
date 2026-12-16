@@ -7,8 +7,9 @@ import time
 import uuid
 from dataclasses import dataclass
 
+from .companies import absent_company
 from .config import Settings
-from .generate import Generator
+from .generate import REFUSAL_TEXT, Answer, Generator
 from .index import Index
 from .models import CrossEncoderReranker, load_embedder
 from .retrieve import Filters, Retriever
@@ -43,12 +44,19 @@ class RagService:
             mode: str = "hybrid") -> dict:
         qid = uuid.uuid4().hex[:12]
         t0 = time.time()
-        hits = self.retriever.search(question, k=self.s.top_k, mode=mode,
-                                     filters=Filters(company=company, year=year, groups=user.groups))
+        # An explicit company filter already says where to look: no name check needed.
+        absent = None if company else absent_company(
+            question, {d["company"] for d in self.documents(user)},
+            {m["company"] for m in self.index.manifest["docs"].values()})
+        hits = [] if absent else self.retriever.search(
+            question, k=self.s.top_k, mode=mode, filters=Filters(company=company, year=year, groups=user.groups))
         t_ret = time.time()
         chunks = [self.index.chunks[h.idx] for h in hits]
         best = hits[0].rerank_score if hits else None
-        ans = self.generator.answer(question, chunks, best)
+        if absent:
+            ans = Answer(REFUSAL_TEXT, True, [], reason="company_not_in_corpus")
+        else:
+            ans = self.generator.answer(question, chunks, best)
         t_end = time.time()
 
         sources = [{"n": i + 1, "doc_id": c.doc_id, "company": c.company, "year": c.year, "page": c.page,

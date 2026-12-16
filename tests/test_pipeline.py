@@ -8,14 +8,15 @@ import pytest
 from fastapi.testclient import TestClient
 
 from rag.api import create_app
+from rag.companies import absent_company
 from rag.config import Settings
-from rag.evaluate import _numbers, load_questions, retrieval_metrics
+from rag.evaluate import _numbers, load_questions, retrieval_metrics, to_markdown
 from rag.generate import REFUSAL_TEXT, Generator, _check_citations
 from rag.index import Index
 from rag.ingest import extract_pages, ingest_pdf, load_sources
 from rag.models import HashingEmbedder
 from rag.retrieve import Filters, Retriever
-from rag.service import RagService
+from rag.service import RagService, User
 
 
 @pytest.fixture(scope="session")
@@ -84,6 +85,36 @@ def test_access_control_hides_documents(built):
     assert r.search("covenants", filters=Filters(groups=["nobody"])) == []
 
 
+def test_absent_company_detection():
+    corpus = {"Casino Guichard-Perrachon", "Forvia", "Elior Group"}
+    assert absent_company("Quel est l'endettement financier net de Kering fin 2024 ?", corpus) == "Kering"
+    assert absent_company("quelle est la dette d'hermes ?", corpus) == "Hermès"
+    assert absent_company("Combien de magasins Casino exploite-t-il ?", corpus) is None
+    assert absent_company("Quel est le levier d'Elior ?", corpus) is None
+    assert absent_company("Quelle est l'exposition de Forvia à Stellantis ?", corpus) is None
+    assert absent_company("Quels sont les covenants du crédit renouvelable ?", corpus) is None
+    assert absent_company("Quels investissements dans l'énergie orange ?", corpus) is None
+    # hidden from this user: refused like an absent company
+    assert absent_company("Quelle est la dette de Forvia ?", {"Elior Group"}, corpus) == "Forvia"
+
+
+def test_absent_company_is_refused_before_search_and_llm(built, tmp_path):
+    index, _, idx_dir = built
+
+    class Forbidden:
+        def __getattr__(self, name):
+            raise AssertionError("must not be called")
+
+    s = Settings(data_dir=tmp_path, index_dir=idx_dir, log_dir=tmp_path / "logs", use_reranker=False)
+    svc = RagService(s, index=index, embedder=HashingEmbedder(256), generator=Forbidden())
+    svc.retriever = Forbidden()
+    res = svc.ask("Quel est l'endettement financier net de Kering ?", User("ana", ["public", "analysts"]))
+    assert res["refused"] and res["reason"] == "company_not_in_corpus" and res["answer"] == REFUSAL_TEXT
+    assert res["sources"] == []
+    hidden = svc.ask("Combien de magasins exploite Boreal Retail ?", User("guest", ["public"]))
+    assert hidden["refused"] and hidden["answer"] == REFUSAL_TEXT
+
+
 def test_citation_check_and_refusals():
     text, cited = _check_citations("La dette est de 2 341 M€ [2]. Voir aussi [9].", n=3)
     assert cited == [1] and "[9]" not in text
@@ -113,6 +144,17 @@ def test_eval_metrics(built, tmp_path):
     ]), encoding="utf-8")
     m = retrieval_metrics(Retriever(index, HashingEmbedder(256)), load_questions(q), "bm25", False)
     assert m["n"] == 2 and m["hit@5"] == 1.0
+
+    class ConstantReranker:
+        name = "constant"
+
+        def scores(self, query, passages):
+            return np.full(len(passages), 0.01 if "bourse" in query else 0.9)
+
+    m = retrieval_metrics(Retriever(index, HashingEmbedder(256), ConstantReranker()), load_questions(q), "bm25", True)
+    assert m["refusals"]["unanswerable"]["refused_by_score"] == ["q3"]
+    assert m["refusals"]["answerable"] == {"n": 2, "refused_by_company": [], "refused_by_score": []}
+    assert "| `constant` (1200) | 1/1 | 0 | 1 | 0/2 |" in to_markdown([{**m, "chunk_chars": 1200}], None, "")
 
 
 def test_api_end_to_end(built, tmp_path):

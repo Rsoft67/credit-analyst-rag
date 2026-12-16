@@ -34,7 +34,7 @@ class Settings:
 
     # Models
     embedder: str = field(default_factory=lambda: _env("RAG_EMBEDDER", "intfloat/multilingual-e5-small"))
-    reranker: str = field(default_factory=lambda: _env("RAG_RERANKER", "BAAI/bge-reranker-v2-m3"))
+    reranker: str = field(default_factory=lambda: _env("RAG_RERANKER", "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"))
     use_reranker: bool = field(default_factory=lambda: _env("RAG_USE_RERANKER", "1") == "1")
 
     # Retrieval
