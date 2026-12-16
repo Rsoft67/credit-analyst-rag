@@ -1,0 +1,4 @@
+{
+  "change-me-guest-key": {"name": "guest", "groups": ["public"]},
+  "change-me-analyst-key": {"name": "analyst", "groups": ["public", "analysts"]}
+}

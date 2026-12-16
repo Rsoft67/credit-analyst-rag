@@ -1,0 +1,80 @@
+{
+  "retrieval": [
+    {
+      "mode": "bm25",
+      "rerank": false,
+      "company_filter": false,
+      "n": 35,
+      "hit@1": 0.486,
+      "hit@5": 0.8,
+      "hit@10": 0.886,
+      "mrr@10": 0.619,
+      "latency_ms_p50": 5.5,
+      "misses": [
+        "q018",
+        "q019",
+        "q022",
+        "q032"
+      ],
+      "chunk_chars": 1200
+    },
+    {
+      "mode": "dense",
+      "rerank": false,
+      "company_filter": false,
+      "n": 35,
+      "hit@1": 0.371,
+      "hit@5": 0.714,
+      "hit@10": 0.8,
+      "mrr@10": 0.533,
+      "latency_ms_p50": 13.1,
+      "misses": [
+        "q018",
+        "q022",
+        "q023",
+        "q025",
+        "q029",
+        "q031",
+        "q032"
+      ],
+      "chunk_chars": 1200
+    },
+    {
+      "mode": "hybrid",
+      "rerank": false,
+      "company_filter": false,
+      "n": 35,
+      "hit@1": 0.486,
+      "hit@5": 0.8,
+      "hit@10": 0.857,
+      "mrr@10": 0.626,
+      "latency_ms_p50": 28.0,
+      "misses": [
+        "q018",
+        "q019",
+        "q022",
+        "q031",
+        "q032"
+      ],
+      "chunk_chars": 1200
+    },
+    {
+      "mode": "hybrid",
+      "rerank": true,
+      "company_filter": false,
+      "n": 35,
+      "hit@1": 0.657,
+      "hit@5": 0.914,
+      "hit@10": 0.914,
+      "mrr@10": 0.76,
+      "latency_ms_p50": 25336.6,
+      "misses": [
+        "q018",
+        "q022",
+        "q032"
+      ],
+      "chunk_chars": 1200
+    }
+  ],
+  "answers": null
+}

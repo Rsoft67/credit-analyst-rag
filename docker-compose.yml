@@ -1,0 +1,10 @@
+services:
+  api:
+    build: .
+    ports: ["8000:8000"]
+    env_file: .env
+    volumes:
+      - ./index:/app/index:ro      # built with `python -m rag.cli ingest`
+      - ./data:/app/data:ro        # users.json (API keys)
+      - ./logs:/app/logs           # queries.jsonl, feedback.jsonl
+    restart: unless-stopped

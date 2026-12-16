@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Credit Analyst RAG</title>
+<style>
+  :root { --ink:#1c2430; --muted:#5f6b7a; --line:#dde2e8; --bg:#f6f7f9; --accent:#1f5fbf; --warn:#9a5b00; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink); background:var(--bg); }
+  main { max-width:860px; margin:0 auto; padding:32px 20px 60px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 24px; font-size:14px; }
+  form { display:grid; grid-template-columns:1fr 160px 100px; gap:8px; }
+  textarea { grid-column:1/-1; min-height:70px; resize:vertical; }
+  textarea, select, input { font:inherit; padding:9px 10px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  button { font:inherit; padding:9px 16px; border:0; border-radius:6px; background:var(--accent); color:#fff; cursor:pointer; }
+  button:disabled { opacity:.6; cursor:default; }
+  .row { display:flex; gap:8px; align-items:center; grid-column:1/-1; }
+  .row input { flex:1; }
+  #out { margin-top:28px; }
+  .answer { background:#fff; border:1px solid var(--line); border-radius:8px; padding:16px 18px; white-space:pre-wrap; }
+  .answer.refused { border-color:#e8c88f; color:var(--warn); }
+  .meta { color:var(--muted); font-size:13px; margin:8px 0 18px; display:flex; gap:14px; align-items:center; flex-wrap:wrap; }
+  .meta button { background:#fff; color:var(--ink); border:1px solid var(--line); padding:3px 10px; }
+  .src { background:#fff; border:1px solid var(--line); border-radius:8px; margin-bottom:8px; }
+  .src summary { padding:10px 14px; cursor:pointer; list-style:none; display:flex; gap:10px; }
+  .src summary::-webkit-details-marker { display:none; }
+  .n { font-weight:600; color:var(--accent); min-width:26px; }
+  .cited .n::after { content:" ●"; font-size:10px; }
+  .src pre { margin:0; padding:0 14px 14px 50px; white-space:pre-wrap; font:13px/1.45 ui-monospace,Consolas,monospace; color:#333; }
+  a { color:var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Credit Analyst RAG</h1>
+  <p class="sub">Questions sur les rapports annuels indexés. Chaque réponse cite le document et la page.</p>
+  <form id="f">
+    <textarea id="q" placeholder="Ex. : Quelle est la dette financière nette du groupe au 31 décembre 2024 ?" required></textarea>
+    <select id="company"><option value="">Toutes les entreprises</option></select>
+    <select id="year"><option value="">Toutes années</option></select>
+    <button id="go">Demander</button>
+    <div class="row"><input id="key" placeholder="Clé API (si l'accès est protégé)"></div>
+  </form>
+  <div id="out"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const store = { get(k){ try { return localStorage.getItem(k) || ""; } catch(e){ return ""; } },
+                set(k,v){ try { localStorage.setItem(k,v); } catch(e){} } };
+$("key").value = store.get("rag_key");
+const headers = () => ({ "Content-Type":"application/json", ...( $("key").value ? {"X-API-Key": $("key").value} : {}) });
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+async function loadDocs() {
+  const r = await fetch("/documents", { headers: headers() });
+  if (!r.ok) return;
+  const docs = await r.json();
+  const companies = [...new Set(docs.map(d => d.company))].sort();
+  const years = [...new Set(docs.map(d => d.year))].sort().reverse();
+  $("company").innerHTML = '<option value="">Toutes les entreprises</option>' + companies.map(c => `<option>${esc(c)}</option>`).join("");
+  $("year").innerHTML = '<option value="">Toutes années</option>' + years.map(y => `<option>${y}</option>`).join("");
+}
+$("key").addEventListener("change", () => { store.set("rag_key", $("key").value); loadDocs(); });
+
+$("f").addEventListener("submit", async e => {
+  e.preventDefault();
+  $("go").disabled = true; $("out").innerHTML = '<p class="sub">Recherche…</p>';
+  try {
+    const body = { question: $("q").value, company: $("company").value || null, year: $("year").value ? +$("year").value : null };
+    const r = await fetch("/ask", { method:"POST", headers: headers(), body: JSON.stringify(body) });
+    if (!r.ok) throw new Error((await r.json()).detail || r.status);
+    render(await r.json());
+  } catch (err) { $("out").innerHTML = `<p class="answer refused">Erreur : ${esc(err.message)}</p>`; }
+  $("go").disabled = false;
+});
+
+function render(d) {
+  const t = d.timings_ms;
+  const cost = d.usage && d.usage.cost_usd ? ` · ${d.usage.cost_usd.toFixed(4)} $` : "";
+  $("out").innerHTML = `
+    <div class="answer ${d.refused ? "refused" : ""}">${esc(d.answer)}</div>
+    <div class="meta"><span>${t.total} ms (recherche ${t.retrieval} ms)${cost}</span>
+      <span>Utile ? <button data-r="1">Oui</button> <button data-r="-1">Non</button></span></div>
+    ${d.sources.map(s => `
+      <details class="src ${s.cited ? "cited" : ""}">
+        <summary><span class="n">[${s.n}]</span><span>${esc(s.company)} ${s.year} · p. ${s.page}${s.section ? " · " + esc(s.section) : ""}
+        ${s.url ? ` · <a href="${esc(s.url)}#page=${s.page}" target="_blank" rel="noopener">PDF</a>` : ""}</span></summary>
+        <pre>${esc(s.excerpt)}</pre>
+      </details>`).join("")}`;
+  document.querySelectorAll(".meta button").forEach(b => b.onclick = async () => {
+    await fetch("/feedback", { method:"POST", headers: headers(), body: JSON.stringify({ query_id: d.query_id, rating: +b.dataset.r }) });
+    b.parentElement.textContent = "Merci, retour enregistré.";
+  });
+}
+loadDocs();
+</script>
+</body>
+</html>
