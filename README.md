@@ -1,29 +1,29 @@
 # Credit Analyst RAG
 
-Question answering over French companies' annual reports (Universal Registration Documents), built for the
-questions a credit analyst actually asks: *What is the net debt at year end? Which covenants apply to the
-revolving credit facility? What refinancing risks does management disclose?*
+[![tests](https://github.com/Rsoft67/credit-analyst-rag/actions/workflows/ci.yml/badge.svg)](https://github.com/Rsoft67/credit-analyst-rag/actions/workflows/ci.yml)
 
-Every answer cites the document and the page it comes from. Questions about a company that is not
-in the corpus are refused before any search. Refusing other unanswerable questions is still the weakest point: see the
-figures below.
+Ask a question about a company's annual report and get the exact page where the answer is written.
 
-Real output on the corpus, in the default extractive mode (no LLM: it returns the best passages, not a written answer):
+![A question about Accor's net debt, answered with page 364 of the annual report](docs/answer.png)
+
+**In short**
+
+- **Problem**: an annual report is 340 to 566 pages long. A credit analyst needs one figure, and needs to check it.
+- **Result**: on 35 test questions, the right page comes first for 66% of them (49% without the reranking step) and in
+  the first five for 89%. About 2.5 seconds per question on a laptop, without GPU.
+- **Corpus**: 10 French groups, 4,790 pages, 25,001 passages.
+- **Skills shown**: Python, retrieval-augmented generation, hybrid search (BM25 and embeddings), reranking, FastAPI,
+  access rights per document, evaluation on annotated questions, 15 tests, GitHub Actions.
+- **Weak point**: it refuses only 2 of the 5 questions that have no answer in the documents.
+
+The screenshot shows the default mode, without a language model: it returns the best passages, not a written answer.
+Questions about a company that is not in the corpus are refused before any search:
 
 ```
-Q: À combien s'élève la dette financière nette d'Accor à fin 2024 ?
-
-Passages les plus pertinents :
-- Accor 2024 | p.364 | COMMENTAIRES SUR LES COMPTES ET ÉVÉNEMENTS POST-CLÔTURE [1]
-- Accor 2024 | p.360 | CHAPITRE [2]
-- Accor 2024 | p.410 | 11.2.1. Dette financière nette [3]
-
 Q: Quel est l'endettement financier net de Kering au 31 décembre 2024 ?
 
 Je ne trouve pas cette information dans les documents disponibles.
 ```
-
-Page 364 reads: « La Dette Financière Nette du Groupe au 31 décembre 2024 s'établit à 2 495 millions d'euros ».
 
 ## Why this project
 
